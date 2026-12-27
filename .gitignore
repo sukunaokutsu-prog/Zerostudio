@@ -1,0 +1,6 @@
+node_modules
+dist
+dist-apk
+.DS_Store
+*.log
+.tanstack
