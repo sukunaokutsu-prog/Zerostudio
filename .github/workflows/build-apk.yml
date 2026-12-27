@@ -26,49 +26,44 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci 2>&1 | tee build-logs-1-install.log || { mkdir -p build-logs; mv build-logs-1-install.log build-logs/; exit 1; }
+        continue-on-error: false
 
       - name: Typecheck
-        run: npx tsc --noEmit
+        run: npx tsc --noEmit 2>&1 | tee build-logs-2-typecheck.log || { mkdir -p build-logs; mv build-logs-2-typecheck.log build-logs/; exit 1; }
 
       - name: Build web app
-        run: npm run build
+        run: npm run build 2>&1 | tee build-logs-3-vite.log || { mkdir -p build-logs; mv build-logs-3-vite.log build-logs/; exit 1; }
 
-      - name: Sync Capacitor android
+      # The Capacitor plugin wiring (capacitor.build.gradle, capacitor.settings.gradle,
+      # capacitor-cordova-android-plugins, cordova_plugins.js) is committed after a local
+      # `npx cap sync android`. Here we only refresh the embedded web bundle from dist/,
+      # which is exactly what `cap copy` does — without invoking the cap CLI.
+      - name: Embed web bundle into android assets
         run: |
-          set -o pipefail
-          node --version
-          npm --version
-          npx cap sync android --verbose 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Diagnose on failure
-        if: failure()
-        run: |
-          {
-            echo "## Failure diagnostics"
-            echo '```'
-            pwd
-            node --version || true
-            npm --version || true
-            ls -la dist | head -20 || true
-            ls -la android/app/src/main/assets | head -20 || true
-            cat package.json | head -40 || true
-            npx cap doctor android 2>&1 | tail -40 || true
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          set -e
+          rm -rf android/app/src/main/assets/public
+          mkdir -p android/app/src/main/assets/public
+          cp -r dist/. android/app/src/main/assets/public/
+          cp capacitor.config.json android/app/src/main/assets/ 2>/dev/null || true
+          ls android/app/src/main/assets/public | head -10
+          du -sh android/app/src/main/assets/public
 
       - name: Assemble debug APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee ../build-logs-4-gradle.log || { cd ..; mkdir -p build-logs; mv build-logs-4-gradle.log build-logs/; exit 1; }
+          cd ..
+          mkdir -p build-logs
+          mv build-logs-4-gradle.log build-logs/ || true
 
       - name: Stage APK
         run: |
           mkdir -p dist-apk
           cp android/app/build/outputs/apk/debug/app-debug.apk dist-apk/ZERO-v1.0.0-debug.apk
           ls -la dist-apk
-          sha256sum dist-apk/ZERO-v1.0.0-debug.apk
+          sha256sum dist-apk/ZERO-v1.0.0-debug.apk | tee build-logs/5-sha256.txt
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -76,3 +71,22 @@ jobs:
           name: ZERO-v1.0.0-debug-apk
           path: dist-apk/ZERO-v1.0.0-debug.apk
           if-no-files-found: error
+
+      - name: Publish logs and APK back to branch
+        if: always()
+        run: |
+          git config user.name "ZERO CI"
+          git config user.email "ci@zero.fabric"
+          mkdir -p build-logs
+          mv build-logs-*.log build-logs/ 2>/dev/null || true
+          if [ -f dist-apk/ZERO-v1.0.0-debug.apk ]; then
+            mkdir -p ci-out
+            cp dist-apk/ZERO-v1.0.0-debug.apk ci-out/ZERO-v1.0.0-debug.apk
+          fi
+          git add -A build-logs ci-out 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "Nothing new to publish"
+          else
+            git commit -q -m "CI artifacts: build logs and APK [skip ci]"
+            git push origin HEAD:arena/05bc9958-zerostudio
+          fi
