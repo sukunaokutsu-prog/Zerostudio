@@ -1,6 +1,6 @@
--rw-r--r-- 1 runner runner 7554586 Dec 27 17:17 android/app/build/outputs/apk/debug/app-debug.apk
+-rw-r--r-- 1 runner runner 7554578 Dec 27 17:22 android/app/build/outputs/apk/debug/app-debug.apk
 Selected APK: android/app/build/outputs/apk/debug/app-debug.apk
 total 7388
-drwxr-xr-x  2 runner runner    4096 Dec 27 17:17 .
-drwxr-xr-x 12 runner runner    4096 Dec 27 17:17 ..
--rw-r--r--  1 runner runner 7554586 Dec 27 17:17 ZERO-v1.0.0-debug.apk
+drwxr-xr-x  2 runner runner    4096 Dec 27 17:22 .
+drwxr-xr-x 13 runner runner    4096 Dec 27 17:22 ..
+-rw-r--r--  1 runner runner 7554578 Dec 27 17:22 ZERO-v1.0.0-debug.apk
