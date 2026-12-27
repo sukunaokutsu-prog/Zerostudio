@@ -30,4 +30,4 @@ computing gzip size...
 [2mdist/[22m[2massets/[22m[36mShareSheet-NKlntXLd.js          [39m[1m[2m 10.59 kB[22m[1m[22m[2m │ gzip:   3.84 kB[22m
 [2mdist/[22m[2massets/[22m[36msettings-B_dBzGDb.js            [39m[1m[2m 11.06 kB[22m[1m[22m[2m │ gzip:   3.31 kB[22m
 [2mdist/[22m[2massets/[22m[36mindex-WJOy-8Kq.js               [39m[1m[2m431.93 kB[22m[1m[22m[2m │ gzip: 145.37 kB[22m
-[32m✓ built in 2.18s[39m
+[32m✓ built in 2.70s[39m
