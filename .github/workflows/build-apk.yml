@@ -35,13 +35,33 @@ jobs:
         run: npm run build
 
       - name: Sync Capacitor android
-        run: npx cap sync android
+        run: |
+          set -o pipefail
+          node --version
+          npm --version
+          npx cap sync android --verbose 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Diagnose on failure
+        if: failure()
+        run: |
+          {
+            echo "## Failure diagnostics"
+            echo '```'
+            pwd
+            node --version || true
+            npm --version || true
+            ls -la dist | head -20 || true
+            ls -la android/app/src/main/assets | head -20 || true
+            cat package.json | head -40 || true
+            npx cap doctor android 2>&1 | tail -40 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Assemble debug APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Stage APK
         run: |
