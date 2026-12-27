@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- ZERO monochrome palette -->
+    <color name="colorPrimary">#000000</color>
+    <color name="colorPrimaryDark">#000000</color>
+    <color name="colorAccent">#FFFFFF</color>
+    <color name="zero_obsidian">#000000</color>
+    <color name="zero_white">#FFFFFF</color>
+    <color name="zero_ash">#9E9E9E</color>
+</resources>
