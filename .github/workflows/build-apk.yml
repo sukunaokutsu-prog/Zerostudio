@@ -60,8 +60,12 @@ jobs:
 
       - name: Stage APK
         run: |
-          mkdir -p dist-apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk dist-apk/ZERO-v1.0.0-debug.apk
+          mkdir -p dist-apk build-logs
+          find android/app/build/outputs -name "*.apk" -exec ls -la {} \;
+          APK_PATH="$(find android/app/build/outputs -name "*.apk" -path "*debug*" | head -1)"
+          if [ -z "$APK_PATH" ]; then APK_PATH="$(find android/app/build -name "*.apk" | head -1)"; fi
+          echo "Selected APK: $APK_PATH" | tee build-logs/5-stage.txt
+          cp "$APK_PATH" dist-apk/ZERO-v1.0.0-debug.apk
           ls -la dist-apk
           sha256sum dist-apk/ZERO-v1.0.0-debug.apk | tee build-logs/5-sha256.txt
 
@@ -83,10 +87,13 @@ jobs:
             mkdir -p ci-out
             cp dist-apk/ZERO-v1.0.0-debug.apk ci-out/ZERO-v1.0.0-debug.apk
           fi
-          git add -A build-logs ci-out 2>/dev/null || true
+          git add -A build-logs || true
+          git add -A ci-out || true
           if git diff --cached --quiet; then
             echo "Nothing new to publish"
           else
             git commit -q -m "CI artifacts: build logs and APK [skip ci]"
             git push origin HEAD:arena/05bc9958-zerostudio
           fi
+          echo "---- published tree ----"
+          ls -R build-logs ci-out 2>/dev/null || true
