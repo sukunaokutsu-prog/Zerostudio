@@ -37,4 +37,4 @@ computing gzip size...
 [2mdist/[22m[2massets/[22m[36mreels-rmr6QORS.js               [39m[1m[2m 12.08 kB[22m[1m[22m[2m │ gzip:   4.91 kB[22m
 [2mdist/[22m[2massets/[22m[36mmqtt.esm-iDCw3jlf.js            [39m[1m[2m346.42 kB[22m[1m[22m[2m │ gzip: 107.26 kB[22m
 [2mdist/[22m[2massets/[22m[36mindex-DTG9WnX8.js               [39m[1m[2m441.43 kB[22m[1m[22m[2m │ gzip: 148.00 kB[22m
-[32m✓ built in 2.54s[39m
+[32m✓ built in 2.55s[39m
