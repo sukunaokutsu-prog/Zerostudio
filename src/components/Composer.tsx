@@ -3,6 +3,7 @@ import { Sheet } from './Sheet';
 import { Avatar } from './Avatar';
 import { Icon } from './Icon';
 import { useSession, createPost } from '../store/zeroStore';
+import { persistMediaDataUrl } from '../lib/media';
 import { compressImageToWebP } from '../fabric/fabric-blobs';
 import { fileToDataUrl } from '../lib/id';
 import { safeHaptic } from '../lib/format';
@@ -27,7 +28,9 @@ export function Composer({
     if (!text.trim() && !image) return;
     setBusy(true);
     try {
-      createPost(text.trim(), image ?? undefined);
+      let ref: string | undefined;
+      if (image) ref = await persistMediaDataUrl(image);
+      createPost(text.trim(), ref);
       setText('');
       setImage(null);
       setImageName('');

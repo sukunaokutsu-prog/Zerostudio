@@ -18,6 +18,7 @@ import {
 import { compressImageToWebP } from '../fabric/fabric-blobs';
 import { fabricTransport } from '../fabric/fabric-transport';
 import { fileToDataUrl, isGifUrl } from '../lib/id';
+import { persistMedia, persistMediaDataUrl, useMediaUrl } from '../lib/media';
 import { formatRelativeTime, formatCompact, safeHaptic } from '../lib/format';
 
 export const Route = createFileRoute('/messages/$threadId')({
@@ -97,8 +98,9 @@ function ThreadRoute() {
 
   const attachMedia = async (file: File) => {
     if (file.type.startsWith('audio/')) {
-      const url = await fileToDataUrl(file);
-      await send({ voiceNoteUrl: url, voiceNoteDurationSec: 0, text: '' });
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const ref = await persistMedia(bytes, 'audio');
+      await send({ voiceNoteUrl: ref, voiceNoteDurationSec: 0, text: '' });
       return;
     }
     if (isGifUrl(file.name) || file.type === 'image/gif') {
@@ -108,9 +110,12 @@ function ThreadRoute() {
     }
     try {
       const compressed = await compressImageToWebP(file, 1080, 0.8, 600);
-      await send({ imageUrl: compressed.dataUrl, text: '' });
+      const ref = await persistMediaDataUrl(compressed.dataUrl);
+      await send({ imageUrl: ref, text: '' });
     } catch {
-      await send({ imageUrl: await fileToDataUrl(file), text: '' });
+      const raw = await fileToDataUrl(file);
+      const ref = await persistMediaDataUrl(raw);
+      await send({ imageUrl: ref, text: '' });
     }
   };
 
@@ -130,8 +135,9 @@ function ThreadRoute() {
       recorder.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
         const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-        const url = URL.createObjectURL(blob);
-        await send({ voiceNoteUrl: url, voiceNoteDurationSec: recordSeconds, text: '' });
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const ref = await persistMedia(bytes, 'audio');
+        await send({ voiceNoteUrl: ref, voiceNoteDurationSec: recordSeconds, text: '' });
         setRecordSeconds(0);
       };
       recorderRef.current = recorder;
@@ -315,6 +321,8 @@ function ThreadRoute() {
 
 function MessageBubble({ message, mine }: { message: ZeroMessage; mine: boolean }) {
   const navigate = useNavigate();
+  const imageUrl = useMediaUrl(message.imageUrl);
+  const voiceUrl = useMediaUrl(message.voiceNoteUrl);
   return (
     <div className={`flex ${mine ? 'justify-end' : 'justify-start'} animate-fade-up`}>
       <div
@@ -322,8 +330,8 @@ function MessageBubble({ message, mine }: { message: ZeroMessage; mine: boolean 
           mine ? 'rounded-br-md bg-white text-black' : 'rounded-bl-md bg-elevated text-white'
         }`}
       >
-        {message.imageUrl ? (
-          <img src={message.imageUrl} alt="" className="max-h-64 rounded-2xl object-cover" />
+        {message.imageUrl && imageUrl ? (
+          <img src={imageUrl} alt="" className="max-h-64 rounded-2xl object-cover" />
         ) : null}
         {message.gifUrl ? (
           <img src={message.gifUrl} alt="GIF" className="max-h-48 rounded-2xl object-cover" />
@@ -342,8 +350,8 @@ function MessageBubble({ message, mine }: { message: ZeroMessage; mine: boolean 
             </span>
           </button>
         ) : null}
-        {message.voiceNoteUrl ? (
-          <audio controls src={message.voiceNoteUrl} className="w-52" preload="metadata" />
+        {message.voiceNoteUrl && voiceUrl ? (
+          <audio controls src={voiceUrl} className="w-52" preload="metadata" />
         ) : null}
         {message.text ? (
           <p className="whitespace-pre-wrap break-words text-[14px] leading-snug">{message.text}</p>

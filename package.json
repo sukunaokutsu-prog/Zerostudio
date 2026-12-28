@@ -1,9 +1,9 @@
 {
   "name": "zero",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
-  "description": "ZERO — X-style social platform powered by the ZERO-FABRIC serverless P2P mesh.",
+  "description": "ZERO \u2014 X-style social platform powered by the ZERO-FABRIC serverless P2P mesh.",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
@@ -12,7 +12,7 @@
     "cap:android": "npx cap add android",
     "cap:sync": "npx cap sync android",
     "apk:local": "npm run build && npx cap sync android && cd android && ./gradlew assembleDebug",
-    "apk:copy": "mkdir -p dist-apk && cp android/app/build/outputs/apk/debug/app-debug.apk dist-apk/ZERO-v1.0.0-debug.apk"
+    "apk:copy": "mkdir -p dist-apk && cp android/app/build/outputs/apk/debug/app-debug.apk dist-apk/ZERO-v1.0.1-debug.apk"
   },
   "dependencies": {
     "@capacitor/android": "^6.2.4",
@@ -26,6 +26,7 @@
     "@noble/hashes": "^1.8.2",
     "@tanstack/react-router": "^1.172.1",
     "hash-wasm": "^4.13.0",
+    "mqtt": "^5.18.1",
     "react": "^19.1.10",
     "react-dom": "^19.1.10"
   },
@@ -38,6 +39,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^4.7.0",
     "jsdom": "^31.3.0",
+    "sharp": "^0.35.6",
     "tailwindcss": "^4.3.5",
     "typescript": "~5.8.3",
     "vite": "^6.4.6"

@@ -23,6 +23,7 @@ import {
   updateProfile,
 } from '../store/zeroStore';
 import { fileToDataUrl } from '../lib/id';
+import { persistMediaDataUrl } from '../lib/media';
 import { formatCompact, safeHaptic } from '../lib/format';
 import type { ZeroPost } from '../types/zero';
 
@@ -276,8 +277,11 @@ function ProfileRoute() {
         onClose={() => setCropOpen(false)}
         imageUrl={cropSource}
         onCropped={(dataUrl) => {
-          updateProfile({ avatarCid: dataUrl });
-          void safeHaptic('heavy');
+          void (async () => {
+            const ref = await persistMediaDataUrl(dataUrl);
+            updateProfile({ avatarCid: ref });
+            void safeHaptic('heavy');
+          })();
         }}
       />
 

@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { useMediaUrl } from '../lib/media';
 
 const PALETTE = ['#1a1a1a', '#262626', '#141414', '#0c0c0c'];
 
@@ -28,10 +29,12 @@ export function Avatar({
     return { bg, letter };
   }, [username]);
 
-  if (src) {
+  const resolved = useMediaUrl(src ?? null);
+
+  if (src && resolved) {
     return (
       <img
-        src={src}
+        src={resolved}
         alt={`@${username}`}
         width={size}
         height={size}

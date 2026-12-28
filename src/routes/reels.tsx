@@ -20,6 +20,7 @@ import {
   getProfile,
 } from '../store/zeroStore';
 import { rankReels, recordReelSignal, loadWeights, type ReelSignal } from '../fabric/ZeroRank';
+import { persistMedia, useMediaUrl, resolveMedia } from '../lib/media';
 import { prepareReelBlob } from '../fabric/fabric-blobs';
 import { getReelVideo, renderReelPoster } from '../lib/reelVideo';
 import { formatCompact, safeHaptic, clamp } from '../lib/format';
@@ -86,11 +87,11 @@ function ReelsRoute() {
     watchStart.current = Date.now();
   }, [active]);
 
-  // Pre-fetch the next 2 Reels' shards.
+  // Warm the media registry for the next 2 Reels (resolves refs from cache/mesh).
   useEffect(() => {
     for (let i = active + 1; i <= Math.min(ordered.length - 1, active + 2); i++) {
       const reel = ordered[i];
-      if (reel && !reel.videoUrl) void getReelVideo(reel);
+      if (reel?.videoUrl) void resolveMedia(reel.videoUrl);
     }
   }, [active, ordered]);
 
@@ -113,9 +114,12 @@ function ReelsRoute() {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const prepared = prepareReelBlob(file, bytes);
       const durationSec = await probeDuration(prepared.videoUrl);
+      // Durable, content-addressed storage: the video survives restarts and
+      // replicates to the mesh as retained chunks. No blob: URLs in state.
+      const ref = await persistMedia(bytes, 'video');
       const reel = createReel({
         caption: 'Shot on-device · compressed with WebCodecs AV1/VP9 + Opus · RS(6+4) shards',
-        videoUrl: prepared.videoUrl,
+        videoUrl: ref,
         durationSec,
         codec: prepared.codec,
         originalSizeMB: prepared.originalSizeMB,
@@ -260,8 +264,13 @@ function ReelItem({
   onFollow: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [videoUrl, setVideoUrl] = useState(reel.videoUrl);
+  const resolved = useMediaUrl(reel.videoUrl);
+  const [videoUrl, setVideoUrl] = useState<string>('');
   const [poster] = useState(() => reel.posterUrl ?? (reel.videoUrl ? undefined : renderReelPoster(reel)));
+
+  useEffect(() => {
+    setVideoUrl(resolved ?? '');
+  }, [resolved]);
   const [progress, setProgress] = useState(0);
   const [paused, setPaused] = useState(false);
   const lastTap = useRef(0);

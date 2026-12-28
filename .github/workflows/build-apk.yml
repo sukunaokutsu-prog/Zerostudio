@@ -76,15 +76,15 @@ jobs:
             find android/app/build -maxdepth 6 -type d | tail -60 | tee -a build-logs/5-stage.txt
             exit 1
           fi
-          cp "$APK_PATH" dist-apk/ZERO-v1.0.0-debug.apk
+          cp "$APK_PATH" dist-apk/ZERO-v1.0.1-debug.apk
           ls -la dist-apk | tee -a build-logs/5-stage.txt
-          sha256sum dist-apk/ZERO-v1.0.0-debug.apk | tee build-logs/5-sha256.txt
+          sha256sum dist-apk/ZERO-v1.0.1-debug.apk | tee build-logs/5-sha256.txt
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ZERO-v1.0.0-debug-apk
-          path: dist-apk/ZERO-v1.0.0-debug.apk
+          name: ZERO-v1.0.1-debug-apk
+          path: dist-apk/ZERO-v1.0.1-debug.apk
           if-no-files-found: error
 
       - name: Publish logs and APK back to branch
@@ -93,9 +93,9 @@ jobs:
           set -e
           git config user.name "ZERO CI"
           git config user.email "ci@zero.fabric"
-          if [ -f dist-apk/ZERO-v1.0.0-debug.apk ]; then
+          if [ -f dist-apk/ZERO-v1.0.1-debug.apk ]; then
             mkdir -p ci-out
-            cp dist-apk/ZERO-v1.0.0-debug.apk ci-out/ZERO-v1.0.0-debug.apk
+            cp dist-apk/ZERO-v1.0.1-debug.apk ci-out/ZERO-v1.0.1-debug.apk
           fi
           ls -la build-logs || true
           git add -A build-logs

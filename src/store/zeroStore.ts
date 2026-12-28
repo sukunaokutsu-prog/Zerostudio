@@ -26,12 +26,12 @@ import type {
   ZeroSession,
   ZeroThread,
 } from '../types/zero';
-import { fabricTransport } from '../fabric/fabric-transport';
+import { fabricTransport, type GossipTopic } from '../fabric/fabric-transport';
 import { fabricDHT, type DeadDropEnvelope } from '../fabric/fabric-dht';
 import { fabricKv, mergeMeshState, meshJournal, type MeshSnapshot } from '../fabric/fabric-state';
 import { blobCache } from '../fabric/fabric-blobs';
 import { DEFAULT_WEIGHTS } from '../fabric/ZeroRank';
-import { deriveSharedSecretHex, viewerFingerprint } from '../fabric/fabric-identity';
+import { deriveSharedSecretHex, viewerFingerprint, signPayload, verifyPayload } from '../fabric/fabric-identity';
 import {
   decryptE2EEMessage,
   encryptE2EEMessage,
@@ -39,20 +39,13 @@ import {
 } from '../fabric/fabric-e2ee';
 import { triggerNotificationIsland } from '../fabric/fabric-push';
 import { uid, threadIdFor } from '../lib/id';
-import {
-  SEED_NOTIFICATIONS,
-  SEED_POSTS,
-  SEED_PROFILES,
-  SEED_REELS,
-  SEED_THREADS,
-} from '../lib/seedData';
+import { loadMediaIndex, mediaUsageMB } from '../lib/media';
 
 const MESH_KEY = 'zero_mesh_state_v1';
-const SESSION_PREFIX = 'zero_session_';
+const MESH_KEY_V2 = 'zero_mesh_v2';
+const SESSION_KEY = 'zero_session_device';
 
-export interface MeshState extends MeshSnapshot {
-  seeded: boolean;
-}
+export interface MeshState extends MeshSnapshot {}
 
 export interface AppSnapshot {
   mesh: MeshState;
@@ -68,24 +61,18 @@ export const DEFAULT_PREFS: UserPrefs = {
   storageCapMB: 120,
 };
 
-function defaultMesh(): MeshState {
+/** The mesh starts EMPTY — real content only, no scripted seeds. */
+function emptyMesh(): MeshState {
   return {
     rev: 1,
     updatedAt: Date.now(),
-    seeded: true,
-    profiles: Object.fromEntries(SEED_PROFILES.map((p) => [p.username, p])),
-    social: {
-      'you:void_arch': 'following',
-      'you:monolith_dev': 'following',
-    },
+    profiles: {},
+    social: {},
     prefs: {},
-    posts: SEED_POSTS.map((p) => ({ ...p, updatedAt: Date.now() - 60_000 })),
-    reels: SEED_REELS.map((r) => ({ ...r, updatedAt: Date.now() - 60_000 })),
-    threads: SEED_THREADS.map((t) => ({ ...t })),
-    notifications: SEED_NOTIFICATIONS.map((n) => ({
-      ...n,
-      recipientUsername: 'you',
-    })),
+    posts: [],
+    reels: [],
+    threads: [],
+    notifications: [],
     views: {},
   };
 }
@@ -93,25 +80,70 @@ function defaultMesh(): MeshState {
 function loadMesh(): MeshState {
   try {
     const raw = localStorage.getItem(MESH_KEY);
-    if (!raw) return defaultMesh();
+    if (!raw) return emptyMesh();
     const parsed = JSON.parse(raw) as MeshState;
-    if (!parsed.profiles || !parsed.posts) return defaultMesh();
-    return { ...defaultMesh(), ...parsed };
+    if (!parsed || typeof parsed !== 'object' || !parsed.profiles) return emptyMesh();
+    // Strip media bodies from any legacy snapshot — refs resolve from the media registry.
+    return sanitizeMesh(parsed);
   } catch {
-    return defaultMesh();
+    return emptyMesh();
   }
 }
 
-function sessionKey(tabId: string): string {
-  return `${SESSION_PREFIX}${tabId}`;
+/** Removes inline media payloads so the mesh JSON stays small and durable. */
+function sanitizeMesh(input: MeshState): MeshState {
+  const strip = (url: string | null | undefined): string | undefined =>
+    url && !(url.startsWith('data:') && url.length > 4096) ? url : undefined;
+  return {
+    ...input,
+    posts: (input.posts ?? []).map((p) => ({
+      ...p,
+      imageUrl: strip(p.imageUrl),
+      quotedReel: p.quotedReel ? { ...p.quotedReel, videoUrl: p.quotedReel.videoUrl?.startsWith('m-') ? p.quotedReel.videoUrl : '' } : undefined,
+    })),
+    reels: (input.reels ?? []).map((r) => ({
+      ...r,
+      videoUrl: r.videoUrl?.startsWith('m-') ? r.videoUrl : r.videoUrl?.startsWith('data:') ? r.videoUrl : '',
+      posterUrl: strip(r.posterUrl),
+    })),
+    threads: (input.threads ?? []).map((t) => ({
+      ...t,
+      messages: t.messages.map((m) => ({
+        ...m,
+        imageUrl: strip(m.imageUrl),
+        voiceNoteUrl: strip(m.voiceNoteUrl),
+        sharedReel: m.sharedReel ? { ...m.sharedReel, videoUrl: m.sharedReel.videoUrl?.startsWith('m-') ? m.sharedReel.videoUrl : '' } : undefined,
+      })),
+    })),
+  };
 }
 
-function loadSession(tabId: string): ZeroSession | null {
+function sessionKey(): string {
+  return SESSION_KEY;
+}
+
+function loadSession(): ZeroSession | null {
   try {
-    const raw = localStorage.getItem(sessionKey(tabId));
+    const raw = localStorage.getItem(SESSION_KEY);
     return raw ? (JSON.parse(raw) as ZeroSession) : null;
   } catch {
     return null;
+  }
+}
+
+function saveSession(next: ZeroSession): void {
+  try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+}
+
+function clearSession(): void {
+  try {
+    localStorage.removeItem(SESSION_KEY);
+  } catch {
+    // ignore
   }
 }
 
@@ -125,33 +157,75 @@ let island: ZeroNotification | null = null;
 const tabId = fabricTransport.getSelfId();
 const listeners = new Set<() => void>();
 
-session = loadSession(tabId);
+session = loadSession();
 
 function emit(): void {
   snapshot = buildSnapshot();
   listeners.forEach((l) => l());
 }
 
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+
 function persistMesh(): void {
+  const clean = sanitizeMesh(mesh);
+  const json = JSON.stringify(clean);
   try {
-    localStorage.setItem(MESH_KEY, JSON.stringify(mesh));
+    localStorage.setItem(MESH_KEY, json);
   } catch {
-    // quota exceeded — drop the largest media-bearing posts from the snapshot
     try {
-      const trimmed: MeshState = {
-        ...mesh,
-        posts: mesh.posts.map((p) => ({ ...p, imageUrl: undefined })),
-        reels: mesh.reels.map((r) => ({ ...r, videoUrl: '' })),
-      };
-      localStorage.setItem(MESH_KEY, JSON.stringify(trimmed));
+      localStorage.setItem(MESH_KEY, JSON.stringify(sanitizeMesh({ ...clean, posts: clean.posts.slice(0, 40), reels: clean.reels.slice(0, 30) })));
     } catch {
-      // ignore
+      // localStorage is a mirror only — the durable copy lives in fabricKv
     }
+  }
+  if (persistTimer) clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    void (async () => {
+      try {
+        await fabricKv.set(MESH_KEY_V2, sanitizeMesh(mesh));
+      } catch {
+        // durable tier unavailable this tick
+      }
+    })();
+  }, 400);
+}
+
+/** Boot hydration from the durable OPFS/IDB tier (larger quota than localStorage). */
+export async function hydrateMesh(): Promise<void> {
+  await loadMediaIndex();
+  try {
+    const stored = await fabricKv.get<MeshState>(MESH_KEY_V2);
+    if (stored && (stored.posts?.length || stored.reels?.length || stored.threads?.length || Object.keys(stored.profiles ?? {}).length)) {
+      const merged = mergeMeshState(emptyMesh(), sanitizeMesh(stored)) as MeshState;
+      mesh = { ...mesh, ...merged };
+      mesh.updatedAt = Math.max(mesh.updatedAt, stored.updatedAt ?? 0);
+      emit();
+    }
+  } catch {
+    // first boot on this device
   }
 }
 
 function publishMesh(): void {
   fabricTransport.publish('zero/state/v1', session?.username ?? 'anonymous', mesh);
+}
+
+/**
+ * Publishes a signed entity delta to the mesh (Ed25519 over the canonical
+ * envelope). Receivers verify against the author's profile public key.
+ */
+async function publishEntity(topic: GossipTopic, id: string, updatedAt: number, data: unknown): Promise<void> {
+  if (!session) return;
+  const sig = await signPayload(`${topic}|${id}|${updatedAt}`, session.privateKeyHex);
+  fabricTransport.publishEntity({
+    topic,
+    id,
+    author: session.username,
+    updatedAt,
+    pub: session.publicKeyHex,
+    sig,
+    data,
+  });
 }
 
 /** Applies a new mesh snapshot, replicating it to peer tabs. */
@@ -167,7 +241,6 @@ export function mergeRemoteMesh(incoming: MeshState): boolean {
   if (!incoming || typeof incoming !== 'object' || !Array.isArray(incoming.posts)) return false;
   if ((incoming.updatedAt ?? 0) <= (mesh.updatedAt ?? 0)) return false;
   const merged = mergeMeshState(mesh, incoming) as MeshState;
-  merged.seeded = true;
   applyMesh(merged, false);
   return true;
 }
@@ -235,7 +308,7 @@ function computeMeshStats(): MeshStats {
   return {
     connectedPeers: fabricTransport.getConnectedPeers(),
     dhtNodes: fabricTransport.getDhtNodes(),
-    storageUsedMB: Number((bytes / (1024 * 1024)).toFixed(2)),
+    storageUsedMB: Number((bytes / (1024 * 1024) + mediaUsageMB()).toFixed(2)),
     storageCapMB: cap,
     relayStatus: fabricTransport.getRelayStatus(),
     activeRelays: fabricTransport.getActiveRelays(),
@@ -255,11 +328,7 @@ export async function signUp(username: string, password: string, displayName?: s
     throw new Error('That username is already claimed on the mesh. Choose another.');
   }
   session = s;
-  try {
-    localStorage.setItem(sessionKey(tabId), JSON.stringify(s));
-  } catch {
-    // ignore
-  }
+  saveSession(s);
   const profile: ZeroProfile = {
     username: s.username,
     displayName: displayName?.trim() || s.username.toUpperCase(),
@@ -288,8 +357,10 @@ export async function signUp(username: string, password: string, displayName?: s
     });
     return { ...draft, profiles };
   });
-  fabricTransport.publish('zero/handles/v1', s.username, { username: s.username, profile });
+  void publishEntity('zero/handles/v1', profile.username, profile.updatedAt ?? Date.now(), profile);
+  fabricTransport.publishProfile(s.username, { profile, claim: fabricDHT.getHandleClaim(s.username) });
   fabricTransport.announcePresence(s.username);
+  fabricTransport.requestSnapshot();
   emit();
   return s;
 }
@@ -298,29 +369,56 @@ export async function logIn(username: string, password: string): Promise<ZeroSes
   const { recoverIdentitySession } = await import('../fabric/fabric-identity');
   const result = await recoverIdentitySession(username, password);
   session = result.session;
-  try {
-    localStorage.setItem(sessionKey(tabId), JSON.stringify(session));
-  } catch {
-    // ignore
-  }
-  // Restore the profile from the 16-peer DHT vault if this device is fresh.
-  const vaultProfile = fabricDHT.getProfile(session.username);
-  if (vaultProfile) {
-    mutateMesh((draft) => ({ ...draft, profiles: { ...draft.profiles, [vaultProfile.username]: vaultProfile } }));
-  }
+  saveSession(session);
+  await hydrateMesh();
+  // Restore this account's profile from the mesh directory (retained tier) so a
+  // brand-new device reconstructs the identity card + keys it must trust.
+  void restoreOwnProfile(session.username);
+  // Ask live peers for the world state (posts, reels, threads the account can see).
+  fabricTransport.requestSnapshot();
   fabricTransport.announcePresence(session.username);
   drainDeadDrops();
+  startDropWatcher();
   emit();
   return session;
 }
 
+/** Fetches this handle's retained profile/claim from the mesh directory. */
+async function restoreOwnProfile(handle: string): Promise<void> {
+  const data = await fetchRetainedProfile(handle);
+  if (!data || !session) return;
+  const { profile } = data as { profile?: ZeroProfile };
+  if (profile && profile.username.toLowerCase() === handle.toLowerCase()) {
+    if (profile.publicKeyHex === session.publicKeyHex) {
+      mutateMesh((draft) => ({ ...draft, profiles: { ...draft.profiles, [profile.username]: profile } }));
+    }
+  }
+}
+
+function fetchRetainedProfile(handle: string): Promise<unknown | null> {
+  return new Promise((resolve) => {
+    let done = false;
+    const stop = fabricTransport.watchProfiles(({ handle: h, data }) => {
+      if (!done && h === handle.toLowerCase() && data) {
+        done = true;
+        clearTimeout(timer);
+        stop();
+        resolve(data);
+      }
+    });
+    const timer = setTimeout(() => {
+      if (!done) {
+        done = true;
+        stop();
+        resolve(null);
+      }
+    }, 4000);
+  });
+}
+
 export function logOut(): void {
   session = null;
-  try {
-    localStorage.removeItem(sessionKey(tabId));
-  } catch {
-    // ignore
-  }
+  clearSession();
   emit();
 }
 
@@ -351,8 +449,10 @@ export function updateProfile(patch: Partial<Pick<ZeroProfile, 'displayName' | '
   mutateMesh((draft) => {
     const prev = draft.profiles[me];
     if (!prev) return draft;
-    const next: ZeroProfile = { ...prev, ...patch, updatedAt: Date.now() };
+    const next: ZeroProfile = { ...prev, ...patch, updatedAt: Date.now() } as ZeroProfile;
     fabricDHT.putProfile(next);
+    void publishEntity('zero/handles/v1', me, Date.now(), next);
+    fabricTransport.publishProfile(me, { profile: next, claim: fabricDHT.getHandleClaim(me) });
     return { ...draft, profiles: { ...draft.profiles, [me]: next } };
   });
 }
@@ -425,6 +525,9 @@ export function toggleFollow(target: string): void {
     const notifications = [...draft.notifications, notification].slice(-100);
     return { ...draft, social, profiles, notifications };
   });
+  if (notification.recipientUsername !== me) {
+    void publishEntity('zero/notifications/v1', notification.id, notification.createdAt, notification);
+  }
   pushIsland(notification);
 }
 
@@ -495,6 +598,7 @@ export function createPost(content: string, imageUrl?: string, quote?: ZeroReel)
   };
   mutateMesh((draft) => ({ ...draft, posts: [post, ...draft.posts] }));
   fabricTransport.publish('zero/feed/v1', me, post);
+  void publishEntity('zero/feed/v1', post.id, post.updatedAt ?? Date.now(), post);
   return post;
 }
 
@@ -685,6 +789,7 @@ export function createReel(input: {
   };
   mutateMesh((draft) => ({ ...draft, reels: [reel, ...draft.reels] }));
   fabricTransport.publish('zero/reels/v1', me, reel);
+  void publishEntity('zero/reels/v1', reel.id, reel.updatedAt ?? Date.now(), reel);
   return reel;
 }
 
@@ -824,6 +929,16 @@ export async function sendMessage(input: SendMessageInput): Promise<ZeroMessage 
   if (!online) {
     fabricDHT.putDeadDrop(peer, me, message.encryptedPayload, message);
   }
+  // Blind retained dead-drop on the relay tier — works for online delivery too
+  // (the recipient clears it after decrypting). Never contains plaintext.
+  fabricTransport.publishDrop(peer, message.id, {
+    id: message.id,
+    sender: me,
+    recipient: peer,
+    threadId: thread.id,
+    createdAt: message.createdAt,
+    encryptedPayload: message.encryptedPayload,
+  });
 
   mutateMesh((draft) => ({
     ...draft,
@@ -870,7 +985,120 @@ export async function decryptMessageText(message: ZeroMessage): Promise<string> 
   }
 }
 
-/** Drains blind dead-drops addressed to the signed-in user. */
+/** Inserts a decrypted remote message, deduped by id. Returns true when new. */
+function insertRemoteMessage(msg: ZeroMessage): boolean {
+  if (!session) return false;
+  let inserted = false;
+  mutateMesh((draft) => {
+    const threads = [...draft.threads];
+    const idx = threads.findIndex((t) => t.id === msg.threadId);
+    if (idx >= 0) {
+      if (threads[idx].messages.some((m) => m.id === msg.id)) return draft;
+      threads[idx] = {
+        ...threads[idx],
+        messages: [...threads[idx].messages, msg],
+        lastMessageAt: Math.max(threads[idx].lastMessageAt, msg.createdAt),
+        unreadCount: threads[idx].unreadCount + (msg.sender === session!.username ? 0 : 1),
+      };
+    } else {
+      const peerProfile = getProfile(msg.sender);
+      threads.push({
+        id: msg.threadId,
+        peerUsername: msg.sender,
+        peerDisplayName: peerProfile?.displayName ?? msg.sender.toUpperCase(),
+        peerAvatar: peerProfile?.avatarCid ?? null,
+        isRequest: false,
+        unreadCount: msg.sender === session!.username ? 0 : 1,
+        lastMessageAt: msg.createdAt,
+        messages: [msg],
+      });
+    }
+    inserted = true;
+    return { ...draft, threads };
+  });
+  if (inserted && msg.sender !== session.username) {
+    pushIsland({
+      id: uid('notif'),
+      type: 'dm',
+      actorUsername: msg.sender,
+      actorAvatar: getProfile(msg.sender)?.avatarCid ?? null,
+      recipientUsername: session.username,
+      title: `@${msg.sender}`,
+      body: msg.text || 'Sent you an encrypted attachment.',
+      targetRoute: 'messages',
+      targetId: msg.threadId,
+      createdAt: msg.createdAt,
+      read: false,
+    });
+  }
+  return inserted;
+}
+
+interface BlindDrop {
+  id: string;
+  sender: string;
+  recipient: string;
+  threadId: string;
+  createdAt: number;
+  encryptedPayload: string;
+}
+
+const pendingBlindDrops = new Map<string, BlindDrop>();
+
+/** Decrypts a blind drop envelope once the peer's X25519 profile is known. */
+async function decryptBlindDrop(env: BlindDrop): Promise<ZeroMessage | null> {
+  if (!session) return null;
+  const peer = env.sender === session.username ? env.recipient : env.sender;
+  let parsed: { index: number; nonce: string; ciphertext: string; ad: string };
+  try {
+    parsed = JSON.parse(env.encryptedPayload) as { index: number; nonce: string; ciphertext: string; ad: string };
+  } catch {
+    return null;
+  }
+  const peerProfile = getProfile(peer);
+  if (!peerProfile || !session) return null;
+  try {
+    const root = threadRoot(env.threadId, peer);
+    const plain = await decryptE2EEMessage(root, parsed.index, parsed.nonce, parsed.ciphertext, parsed.ad);
+    const body = JSON.parse(plain) as Partial<ZeroMessage> & { text?: string };
+    return {
+      id: env.id,
+      threadId: env.threadId,
+      sender: env.sender,
+      recipient: env.recipient,
+      text: body.text ?? '',
+      imageUrl: body.imageUrl,
+      gifUrl: body.gifUrl,
+      sharedReelId: body.sharedReelId,
+      sharedReel: body.sharedReelId ? (getReel(body.sharedReelId) ?? undefined) : undefined,
+      voiceNoteUrl: body.voiceNoteUrl,
+      voiceNoteDurationSec: body.voiceNoteDurationSec,
+      createdAt: env.createdAt,
+      updatedAt: env.createdAt,
+      encryptedPayload: env.encryptedPayload,
+      status: 'delivered',
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function handleBlindDrop(env: BlindDrop): Promise<void> {
+  if (!session) return;
+  if (env.recipient.toLowerCase() !== session.username.toLowerCase()) return;
+  const msg = await decryptBlindDrop(env);
+  if (msg) {
+    pendingBlindDrops.delete(env.id);
+    if (insertRemoteMessage(msg)) {
+      fabricTransport.clearDrop(env.recipient, env.id);
+    }
+  } else {
+    // Peer profile may not have arrived yet — retry when profiles stream in.
+    pendingBlindDrops.set(env.id, env);
+  }
+}
+
+/** Drains the local DHT dead-drops addressed to the signed-in user. */
 export function drainDeadDrops(): number {
   if (!session) return 0;
   const drops = fabricDHT.drainDeadDrops(session.username);
@@ -1015,11 +1243,7 @@ export async function changePassword(oldPassword: string, newPassword: string): 
     }
   }
   session = next.session;
-  try {
-    localStorage.setItem(sessionKey(tabId), JSON.stringify(session));
-  } catch {
-    // ignore
-  }
+  saveSession(session);
   mutateMesh((draft) => {
     const profiles = { ...draft.profiles };
     const mine = profiles[session!.username];
@@ -1049,14 +1273,105 @@ export async function storageUsageMB(): Promise<number> {
 /* ------------------------------------------------------------------ */
 
 let syncBound = false;
+let dropWatchHandle: string | null = null;
+let stopDropWatch: (() => void) | null = null;
+
+function trimForSnapshot(): MeshState {
+  const clean = sanitizeMesh(mesh);
+  return {
+    ...clean,
+    posts: clean.posts.slice(0, 80).map((p) => ({ ...p, comments: p.comments.slice(0, 30) })),
+    reels: clean.reels.slice(0, 50).map((r) => ({ ...r, comments: r.comments.slice(0, 20) })),
+    threads: clean.threads.slice(0, 40).map((t) => ({ ...t, messages: t.messages.slice(-30) })),
+    notifications: clean.notifications.slice(0, 40),
+  };
+}
 
 export function bindMeshSync(): void {
   if (syncBound) return;
   syncBound = true;
+  void hydrateMesh();
+
   fabricTransport.subscribe<MeshState>('zero/state/v1', (packet) => {
-    if (packet.sender === session?.username && packet.payload === mesh) return;
-    mergeRemoteMesh(packet.payload);
+    if (packet.payload && packet.payload !== mesh) mergeRemoteMesh(packet.payload);
   });
+
+  // Signed per-entity deltas from the relay (true cross-device sync).
+  fabricTransport.onEntity(async (env) => {
+    const valid = await verifyPayload(`${env.topic}|${env.id}|${env.updatedAt}`, env.sig, env.pub);
+    if (!valid) return;
+    const known = mesh.profiles[env.author?.toLowerCase()];
+    if (known && known.publicKeyHex !== env.pub) return; // impersonation attempt
+    switch (env.topic) {
+      case 'zero/handles/v1': {
+        const profile = env.data as ZeroProfile;
+        if (!profile?.username || (profile.updatedAt ?? 0) <= (mesh.profiles[profile.username]?.updatedAt ?? 0)) return;
+        mutateMesh((draft) => ({ ...draft, profiles: { ...draft.profiles, [profile.username]: profile } }));
+        void retryPendingBlindDrops();
+        break;
+      }
+      case 'zero/feed/v1': {
+        const post = env.data as ZeroPost;
+        if (post?.id && (post.updatedAt ?? 0) > (mesh.posts.find((p) => p.id === post.id)?.updatedAt ?? 0)) {
+          mutateMesh((draft) => {
+            if (draft.posts.some((p) => p.id === post.id)) {
+              return { ...draft, posts: draft.posts.map((p) => (p.id === post.id ? post : p)) };
+            }
+            return { ...draft, posts: [post, ...draft.posts] };
+          });
+        }
+        break;
+      }
+      case 'zero/reels/v1': {
+        const reel = env.data as ZeroReel;
+        if (reel?.id && (reel.updatedAt ?? 0) > (mesh.reels.find((r) => r.id === reel.id)?.updatedAt ?? 0)) {
+          mutateMesh((draft) => {
+            if (draft.reels.some((r) => r.id === reel.id)) {
+              return { ...draft, reels: draft.reels.map((r) => (r.id === reel.id ? reel : r)) };
+            }
+            return { ...draft, reels: [reel, ...draft.reels] };
+          });
+        }
+        break;
+      }
+      case 'zero/dm/v1': {
+        const blind = env.data as BlindDrop;
+        if (blind?.encryptedPayload) await handleBlindDrop(blind);
+        break;
+      }
+      case 'zero/notifications/v1': {
+        const n = env.data as ZeroNotification;
+        if (!session || !n?.id || n.recipientUsername?.toLowerCase() !== session.username.toLowerCase()) return;
+        if (mesh.notifications.some((x) => x.id === n.id)) return;
+        mutateMesh((draft) => ({ ...draft, notifications: [...draft.notifications, n].slice(-100) }));
+        if (!n.read) pushIsland(n);
+        break;
+      }
+      default:
+        break;
+    }
+  });
+
+  // Directory: retained profiles + handle claims stream in as they're published.
+  fabricTransport.watchProfiles(({ handle, data }) => {
+    const { profile } = (data ?? {}) as { profile?: ZeroProfile };
+    if (!profile || profile.username.toLowerCase() !== handle.toLowerCase()) return;
+    if ((profile.updatedAt ?? 0) <= (mesh.profiles[profile.username]?.updatedAt ?? 0)) return;
+    mutateMesh((draft) => ({ ...draft, profiles: { ...draft.profiles, [profile.username]: profile } }));
+    void retryPendingBlindDrops();
+  });
+
+  // Bootstrap: answer snapshot requests from fresh peers, apply snapshots when joining.
+  fabricTransport.onSnapshotRequest((peerId) => {
+    const hasState = mesh.posts.length + mesh.reels.length + Object.keys(mesh.profiles).length > 0;
+    if (hasState) fabricTransport.respondSnapshot(peerId, trimForSnapshot());
+  });
+  fabricTransport.onSnapshot(({ mesh: incoming }) => {
+    if (incoming && Array.isArray((incoming as MeshState).posts)) {
+      mergeRemoteMesh(incoming as MeshState);
+    }
+  });
+
   try {
     window.addEventListener('storage', (event) => {
       if (event.key === MESH_KEY && event.newValue) {
@@ -1072,7 +1387,26 @@ export function bindMeshSync(): void {
   }
   setInterval(() => {
     if (session) fabricTransport.announcePresence(session.username);
+    void retryPendingBlindDrops();
   }, 5000);
+}
+
+function startDropWatcher(): void {
+  const me = session?.username;
+  if (!me || dropWatchHandle === me.toLowerCase()) return;
+  stopDropWatch?.();
+  dropWatchHandle = me.toLowerCase();
+  stopDropWatch = fabricTransport.watchDrops(me, ({ envelope }) => {
+    void handleBlindDrop(envelope as BlindDrop);
+  });
+}
+
+async function retryPendingBlindDrops(): Promise<void> {
+  if (pendingBlindDrops.size === 0) return;
+  const batch = Array.from(pendingBlindDrops.values());
+  for (const env of batch) {
+    await handleBlindDrop(env);
+  }
 }
 
 /** Mirrors the current mesh snapshot into the CRDT journal (OPFS/IndexedDB). */

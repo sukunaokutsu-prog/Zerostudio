@@ -53,4 +53,4 @@ DHT ring (24 peers) ── profile vaults (16 peers) ── blind dead-drops (7 
 - Web: `npm ci && npm run build` (Vite 6 → `dist/`).
 - Android: committed Capacitor project in `android/`; CI (`.github/workflows/build-apk.yml`)
   runs `npm ci → tsc → vite build → embed dist into android assets → gradlew assembleDebug`
-  on JDK 21 and publishes `ZERO-v1.0.0-debug.apk` (artifact + `ci-out/` on the branch).
+  on JDK 21 and publishes `ZERO-v1.0.1-debug.apk` (artifact + `ci-out/` on the branch).
