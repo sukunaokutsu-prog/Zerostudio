@@ -44,9 +44,9 @@ npm warn EBADENGINE   required: { node: '^22.14.0 || >=24.0.0' },
 npm warn EBADENGINE   current: { node: 'v20.20.2', npm: '10.8.2' }
 npm warn EBADENGINE }
 
-added 237 packages, and audited 244 packages in 3s
+added 279 packages, and audited 286 packages in 3s
 
-50 packages are looking for funding
+58 packages are looking for funding
   run `npm fund` for details
 
 found 0 vulnerabilities

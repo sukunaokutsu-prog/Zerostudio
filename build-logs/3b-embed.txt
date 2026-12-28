@@ -1,1 +1,1 @@
-1.3M	android/app/src/main/assets/public
+976K	android/app/src/main/assets/public
